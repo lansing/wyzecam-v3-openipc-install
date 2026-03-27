@@ -127,16 +127,24 @@ ssh root@wyzecam-v3-5.lan "kill \$(pidof majestic); prudynt &"
 Majestic lives entirely in `/tmp` and does not survive a reboot — the camera reboots
 cleanly into stock Thingino/prudynt.
 
-## Permanent installation (TODO)
+## Permanent installation
 
-`--mode permanent` is a stub. The plan:
-1. Copy majestic + libs to `/opt/` (8MB partition, 7.7MB free)
-2. Write an init script to `/etc/init.d/S95majestic`
-3. Disable prudynt autostart
+```bash
+./deploy-majestic.sh --mode permanent
+```
 
-The challenge is that `/etc` is on the 224KB overlay partition which is 89% full.
-Options: free overlay space (remove the old `/overlay/root/usr/bin/majestic` copy), or
-write the init script to `/opt/` and symlink.
+Installs to `/opt/majestic-install/` (8MB JFFS2 partition, ~7.7MB free) and writes
+`/etc/init.d/S95majestic` to the 224KB overlay partition (59% used, ~92KB free).
+
+On every boot, S95majestic:
+1. Kills prudynt (SIGTERM, waits 2s for `IMP_ISP_Close()`)
+2. Copies config/sensor files from `/opt/` to `/tmp/` (majestic binary is patched to look there)
+3. Starts majestic from `/opt/majestic-install/majestic`
+
+To restore prudynt:
+```bash
+ssh root@wyzecam-v3-5.lan "rm /etc/init.d/S95majestic && reboot"
+```
 
 ## Firmware version
 

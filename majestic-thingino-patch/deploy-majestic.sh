@@ -90,27 +90,11 @@ log "Testing SSH to $CAMERA..."
 camsh "echo ok" | grep -q ok || die "Cannot SSH to $CAMERA"
 ok "SSH connection OK"
 
-# ── permanent mode stub ───────────────────────────────────────────────────────
-
+# Mode-specific destination prefix (used in later steps)
 if [[ "$MODE" == "permanent" ]]; then
-    cat <<'EOF'
-─────────────────────────────────────────────────────────────────────
-PERMANENT MODE — NOT YET IMPLEMENTED
-
-Plan (stub):
-  1. Run tmp mode first to verify majestic works
-  2. Copy /tmp/majestic → /opt/majestic
-  3. Copy /tmp/majestic-libs/ → /opt/majestic-libs/
-  4. Copy /tmp/sensor/ → /opt/sensor/  /opt/sensors/
-  5. Copy /tmp/majestic.yaml → /opt/majestic.yaml
-  6. Write /etc/init.d/S95majestic start script that:
-       - kills prudynt
-       - reloads ISP kernel modules
-       - starts majestic with LD_LIBRARY_PATH=/opt/majestic-libs:/lib:/usr/lib
-  7. Disable prudynt autostart
-─────────────────────────────────────────────────────────────────────
-EOF
-    exit 0
+    INSTALL_DIR="/opt/majestic-install"
+else
+    INSTALL_DIR="/tmp"
 fi
 
 # ── step 1: download firmware ─────────────────────────────────────────────────
@@ -308,28 +292,88 @@ log "Transferring bundle to camera /tmp (via SSH pipe)..."
 cat "$BUNDLE" | ssh -o ConnectTimeout=10 "$CAMERA" 'cat > /tmp/majestic-bundle.tar'
 ok "Transfer complete"
 
-# ── step 9: set up on camera ──────────────────────────────────────────────────
+# ── step 9: install on camera ─────────────────────────────────────────────────
 
-log "Setting up on camera..."
+log "Installing on camera (mode=$MODE)..."
 camsh "
 set -e
 cd /tmp
-
-# Extract bundle
 tar xf majestic-bundle.tar
-
-# Flatten lib dir (in case of subdir nesting)
-mkdir -p /tmp/majestic-libs /tmp/sensor /tmp/sensors
-[ -d /tmp/majestic-libs ] && true
-cp /tmp/majestic-libs/* /tmp/majestic-libs/ 2>/dev/null || true
-
-# Sensor config in both expected dirs
-cp /tmp/sensor/* /tmp/sensors/ 2>/dev/null || true
-
 chmod +x /tmp/majestic
-echo 'Files in place'
+cp /tmp/sensor/* /tmp/sensors/ 2>/dev/null || true
+echo 'Bundle extracted'
 "
-ok "Files extracted on camera"
+
+if [[ "$MODE" == "permanent" ]]; then
+    log "Copying files to /opt/majestic-install..."
+    camsh "
+set -e
+mkdir -p /opt/majestic-install/libs /opt/majestic-install/sensor /opt/majestic-install/sensors
+cp /tmp/majestic               /opt/majestic-install/majestic
+cp /tmp/majestic-libs/*        /opt/majestic-install/libs/
+cp /tmp/sensor/*               /opt/majestic-install/sensor/
+cp /tmp/sensors/*              /opt/majestic-install/sensors/ 2>/dev/null || true
+cp /tmp/majestic.yaml          /opt/majestic-install/majestic.yaml
+echo 'Copied to /opt/majestic-install'
+df -h /opt
+"
+    ok "Files installed to /opt/majestic-install"
+
+    # ── step 9b: write init script ────────────────────────────────────────────
+    log "Writing /etc/init.d/S95majestic..."
+    camsh "
+cat > /etc/init.d/S95majestic << 'INITEOF'
+#!/bin/sh
+# S95majestic — start OpenIPC majestic streamer instead of prudynt
+# Installed by deploy-majestic.sh --mode permanent
+
+MAJESTIC=/opt/majestic-install/majestic
+MAJESTIC_LOG=/tmp/majestic.log
+LD_PATH=/opt/majestic-install/libs:/lib:/usr/lib
+
+[ -x \"\$MAJESTIC\" ] || exit 0
+
+setup_tmpfs_links() {
+    # majestic binary is patched to look for config/sensors in /tmp/
+    mkdir -p /tmp/sensor /tmp/sensors
+    [ -f /tmp/majestic.yaml ] || cp /opt/majestic-install/majestic.yaml /tmp/majestic.yaml
+    cp /opt/majestic-install/sensor/* /tmp/sensor/ 2>/dev/null || true
+    cp /opt/majestic-install/sensors/* /tmp/sensors/ 2>/dev/null || true
+}
+
+start() {
+    # Kill prudynt — let it exit cleanly so ISP hardware is properly released
+    if pidof prudynt > /dev/null 2>&1; then
+        kill \$(pidof prudynt)
+        sleep 2
+    fi
+    setup_tmpfs_links
+    export LD_LIBRARY_PATH=\"\$LD_PATH\"
+    nohup \"\$MAJESTIC\" > \"\$MAJESTIC_LOG\" 2>&1 &
+    echo \"majestic started (pid \$!)\"
+}
+
+stop() {
+    if pidof majestic > /dev/null 2>&1; then
+        kill \$(pidof majestic)
+        echo 'majestic stopped'
+    fi
+}
+
+case \"\$1\" in
+    start)  start ;;
+    stop)   stop ;;
+    restart) stop; sleep 1; start ;;
+    *) echo \"Usage: \$0 {start|stop|restart}\"; exit 1 ;;
+esac
+INITEOF
+chmod +x /etc/init.d/S95majestic
+echo 'Init script written'
+"
+    ok "/etc/init.d/S95majestic written"
+fi
+
+ok "Camera setup complete"
 
 # ── step 10: stop prudynt ─────────────────────────────────────────────────────
 #
@@ -351,7 +395,25 @@ ok "prudynt stopped"
 # ── step 11: start majestic ───────────────────────────────────────────────────
 
 log "Starting majestic..."
-camsh "
+if [[ "$MODE" == "permanent" ]]; then
+    camsh "
+mkdir -p /tmp/sensor /tmp/sensors
+[ -f /tmp/majestic.yaml ] || cp /opt/majestic-install/majestic.yaml /tmp/majestic.yaml
+cp /opt/majestic-install/sensor/* /tmp/sensor/ 2>/dev/null || true
+cp /opt/majestic-install/sensors/* /tmp/sensors/ 2>/dev/null || true
+export LD_LIBRARY_PATH=/opt/majestic-install/libs:/lib:/usr/lib
+nohup /opt/majestic-install/majestic > /tmp/majestic.log 2>&1 &
+sleep 4
+if pidof majestic > /dev/null 2>&1; then
+    echo 'majestic is running'
+else
+    echo 'majestic FAILED TO START'
+    cat /tmp/majestic.log
+    exit 1
+fi
+"
+else
+    camsh "
 export LD_LIBRARY_PATH=/tmp/majestic-libs:/lib:/usr/lib
 nohup /tmp/majestic > /tmp/majestic.log 2>&1 &
 sleep 4
@@ -363,6 +425,7 @@ else
     exit 1
 fi
 "
+fi
 ok "majestic started"
 
 # ── step 12: verify ──────────────────────────────────────────────────────────
@@ -392,8 +455,14 @@ echo "   curl http://$CAM_HOST:8081/metrics"
 echo ""
 echo " Logs: ssh $CAMERA 'tail -f /tmp/majestic.log'"
 echo ""
-echo " To restore prudynt: ssh $CAMERA 'kill \$(pidof majestic); prudynt &'"
-echo ""
-echo " NOTE: majestic runs from /tmp and will not survive a reboot."
-echo "       Run this script again after reboot, or use --mode permanent (TODO)."
+if [[ "$MODE" == "permanent" ]]; then
+    echo " Installed to /opt/majestic-install — survives reboot."
+    echo " Init script: /etc/init.d/S95majestic"
+    echo " To restore prudynt: rm /etc/init.d/S95majestic && reboot"
+else
+    echo " To restore prudynt: ssh $CAMERA 'kill \$(pidof majestic); prudynt &'"
+    echo ""
+    echo " NOTE: majestic runs from /tmp and will not survive a reboot."
+    echo "       Run this script again after reboot, or use --mode permanent."
+fi
 echo "═══════════════════════════════════════════════════════════"
