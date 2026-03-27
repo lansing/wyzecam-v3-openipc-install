@@ -112,6 +112,23 @@ Transfers everything via SSH pipe (Thingino has no `sftp-server`), then:
 Thingino's boot are already in a valid state — majestic can open the ISP directly
 once prudynt has released it.
 
+## Editing the config
+
+**Temporary mode** (`--mode tmp`, default): The config is generated fresh from a
+hardcoded template in `deploy-majestic.sh` on every run. To make a permanent change,
+edit the `majestic.yaml` heredoc in the script, then redeploy.
+
+**Permanent mode** (`--mode permanent`): The config lives at
+`/opt/majestic-install/majestic.yaml` on the camera. Edit it directly:
+
+```bash
+ssh root@wyzecam-v3-5.lan "vi /opt/majestic-install/majestic.yaml"
+# then restart majestic to pick up the change:
+ssh root@wyzecam-v3-5.lan "/etc/init.d/S95majestic restart"
+```
+
+Changes survive reboots because `/opt` is a persistent JFFS2 partition.
+
 ## RTSP transport note
 
 UDP RTP packets are dropped between the camera's WiFi interface and the Mac in most
