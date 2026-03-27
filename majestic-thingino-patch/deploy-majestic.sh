@@ -270,6 +270,11 @@ WWWDIR="$WORK_DIR/www"
 cp -r "$ROOTFS/var/www" "$WWWDIR"
 ok "Web UI: $(du -sh "$WWWDIR" | cut -f1), $(find "$WWWDIR" -type f | wc -l | tr -d ' ') files"
 
+# haserl is the CGI template engine used by the web UI scripts (#!/usr/bin/haserl)
+HASERL_SRC="$ROOTFS/usr/bin/haserl"
+[[ -f "$HASERL_SRC" ]] || die "haserl not found in rootfs at $HASERL_SRC"
+log "Found haserl: $(du -sh "$HASERL_SRC" | cut -f1)"
+
 # ── step 7: build transfer tarball ────────────────────────────────────────────
 
 log "Building transfer bundle..."
@@ -281,6 +286,7 @@ cp "$SENSORDIR"/*               "$BUNDLE_DIR/sensor/"
 cp "$SENSORDIR"/*               "$BUNDLE_DIR/sensors/"
 cp "$WORK_DIR/majestic.yaml"    "$BUNDLE_DIR/majestic.yaml"
 cp -r "$WWWDIR"                 "$BUNDLE_DIR/www"
+cp "$HASERL_SRC"                "$BUNDLE_DIR/haserl"
 
 BUNDLE="$WORK_DIR/majestic-bundle.tar"
 tar -C "$BUNDLE_DIR" --no-xattrs -cf "$BUNDLE" .
@@ -301,7 +307,8 @@ camsh "
 set -e
 cd /tmp
 tar xf majestic-bundle.tar
-chmod +x /tmp/majestic
+chmod +x /tmp/majestic /tmp/haserl
+cp /tmp/haserl /usr/bin/haserl
 mkdir -p /tmp/www
 echo 'Bundle extracted'
 "
@@ -317,7 +324,13 @@ cp /tmp/sensor/*               /opt/majestic-install/sensor/
 cp /tmp/sensors/*              /opt/majestic-install/sensors/ 2>/dev/null || true
 cp /tmp/majestic.yaml          /opt/majestic-install/majestic.yaml
 cp -r /tmp/www                 /opt/majestic-install/www
-echo 'Copied to /opt/majestic-install'
+cp /tmp/haserl                 /usr/bin/haserl
+chmod +x /usr/bin/haserl
+# Web UI (p/common.cgi) calls get_config() which returns /etc/majestic.yaml.
+# Symlink that to /tmp/majestic.yaml so saves go through to /opt (via the
+# /tmp/majestic.yaml -> /opt/majestic-install/majestic.yaml symlink).
+ln -sf /tmp/majestic.yaml /etc/majestic.yaml
+echo 'Copied to /opt/majestic-install, haserl to /usr/bin, /etc/majestic.yaml symlinked'
 df -h /opt
 "
     ok "Files installed to /opt/majestic-install"
@@ -339,7 +352,8 @@ LD_PATH=/opt/majestic-install/libs:/lib:/usr/lib
 setup_tmp() {
     # majestic binary is patched to look for config/sensors/www in /tmp/
     mkdir -p /tmp/sensor /tmp/sensors /tmp/www
-    [ -f /tmp/majestic.yaml ] || cp /opt/majestic-install/majestic.yaml /tmp/majestic.yaml
+    # symlink config so web UI saves persist across reboots
+    ln -sf /opt/majestic-install/majestic.yaml /tmp/majestic.yaml
     cp /opt/majestic-install/sensor/* /tmp/sensor/ 2>/dev/null || true
     cp /opt/majestic-install/sensors/* /tmp/sensors/ 2>/dev/null || true
     cp -r /opt/majestic-install/www/. /tmp/www/ 2>/dev/null || true
@@ -386,15 +400,16 @@ ok "Camera setup complete"
 # enter an unrecoverable "Unloading" state. The already-loaded modules work fine
 # once prudynt has released the ISP.
 
-log "Stopping prudynt..."
+log "Stopping prudynt and any running majestic..."
 camsh "
+pidof majestic > /dev/null 2>&1 && kill \$(pidof majestic) && sleep 1 || true
 if pidof prudynt > /dev/null 2>&1; then
     kill \$(pidof prudynt)
     sleep 2
 fi
-echo 'prudynt stopped'
+echo 'stopped'
 "
-ok "prudynt stopped"
+ok "Stopped"
 
 # ── step 11: start majestic ───────────────────────────────────────────────────
 
@@ -402,7 +417,7 @@ log "Starting majestic..."
 if [[ "$MODE" == "permanent" ]]; then
     camsh "
 mkdir -p /tmp/sensor /tmp/sensors /tmp/www
-[ -f /tmp/majestic.yaml ] || cp /opt/majestic-install/majestic.yaml /tmp/majestic.yaml
+ln -sf /opt/majestic-install/majestic.yaml /tmp/majestic.yaml
 cp /opt/majestic-install/sensor/* /tmp/sensor/ 2>/dev/null || true
 cp /opt/majestic-install/sensors/* /tmp/sensors/ 2>/dev/null || true
 cp -r /opt/majestic-install/www/. /tmp/www/ 2>/dev/null || true
