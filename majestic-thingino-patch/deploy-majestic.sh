@@ -260,25 +260,27 @@ hls:
 YAML
 ok "majestic.yaml written"
 
+# ── step 6b: collect web UI assets ───────────────────────────────────────────
+#
+# majestic is patched to serve from /tmp/www instead of /var/www.
+# We bundle the OpenIPC web UI assets so the settings UI works.
+
+log "Collecting web UI assets..."
+WWWDIR="$WORK_DIR/www"
+cp -r "$ROOTFS/var/www" "$WWWDIR"
+ok "Web UI: $(du -sh "$WWWDIR" | cut -f1), $(find "$WWWDIR" -type f | wc -l | tr -d ' ') files"
+
 # ── step 7: build transfer tarball ────────────────────────────────────────────
 
 log "Building transfer bundle..."
-BUNDLE="$WORK_DIR/bundle.tar"
-(
-    cd "$WORK_DIR"
-    tar cf bundle.tar \
-        -C "$WORK_DIR" majestic \
-        -C "$LIBDIR" $(ls libs/ | xargs -I{} echo {}) \
-        2>/dev/null || true
-)
-
-# tar the sensor dir and yaml separately (simpler than mixing -C paths)
 BUNDLE_DIR="$WORK_DIR/bundle"
-mkdir -p "$BUNDLE_DIR/majestic-libs" "$BUNDLE_DIR/sensor"
+mkdir -p "$BUNDLE_DIR/majestic-libs" "$BUNDLE_DIR/sensor" "$BUNDLE_DIR/sensors"
 cp "$MAJESTIC_PATCHED"          "$BUNDLE_DIR/majestic"
 cp "$LIBDIR"/*                  "$BUNDLE_DIR/majestic-libs/"
 cp "$SENSORDIR"/*               "$BUNDLE_DIR/sensor/"
+cp "$SENSORDIR"/*               "$BUNDLE_DIR/sensors/"
 cp "$WORK_DIR/majestic.yaml"    "$BUNDLE_DIR/majestic.yaml"
+cp -r "$WWWDIR"                 "$BUNDLE_DIR/www"
 
 BUNDLE="$WORK_DIR/majestic-bundle.tar"
 tar -C "$BUNDLE_DIR" --no-xattrs -cf "$BUNDLE" .
@@ -300,7 +302,7 @@ set -e
 cd /tmp
 tar xf majestic-bundle.tar
 chmod +x /tmp/majestic
-cp /tmp/sensor/* /tmp/sensors/ 2>/dev/null || true
+mkdir -p /tmp/www
 echo 'Bundle extracted'
 "
 
@@ -314,6 +316,7 @@ cp /tmp/majestic-libs/*        /opt/majestic-install/libs/
 cp /tmp/sensor/*               /opt/majestic-install/sensor/
 cp /tmp/sensors/*              /opt/majestic-install/sensors/ 2>/dev/null || true
 cp /tmp/majestic.yaml          /opt/majestic-install/majestic.yaml
+cp -r /tmp/www                 /opt/majestic-install/www
 echo 'Copied to /opt/majestic-install'
 df -h /opt
 "
@@ -333,12 +336,13 @@ LD_PATH=/opt/majestic-install/libs:/lib:/usr/lib
 
 [ -x \"\$MAJESTIC\" ] || exit 0
 
-setup_tmpfs_links() {
-    # majestic binary is patched to look for config/sensors in /tmp/
-    mkdir -p /tmp/sensor /tmp/sensors
+setup_tmp() {
+    # majestic binary is patched to look for config/sensors/www in /tmp/
+    mkdir -p /tmp/sensor /tmp/sensors /tmp/www
     [ -f /tmp/majestic.yaml ] || cp /opt/majestic-install/majestic.yaml /tmp/majestic.yaml
     cp /opt/majestic-install/sensor/* /tmp/sensor/ 2>/dev/null || true
     cp /opt/majestic-install/sensors/* /tmp/sensors/ 2>/dev/null || true
+    cp -r /opt/majestic-install/www/. /tmp/www/ 2>/dev/null || true
 }
 
 start() {
@@ -347,7 +351,7 @@ start() {
         kill \$(pidof prudynt)
         sleep 2
     fi
-    setup_tmpfs_links
+    setup_tmp
     export LD_LIBRARY_PATH=\"\$LD_PATH\"
     nohup \"\$MAJESTIC\" > \"\$MAJESTIC_LOG\" 2>&1 &
     echo \"majestic started (pid \$!)\"
@@ -397,10 +401,11 @@ ok "prudynt stopped"
 log "Starting majestic..."
 if [[ "$MODE" == "permanent" ]]; then
     camsh "
-mkdir -p /tmp/sensor /tmp/sensors
+mkdir -p /tmp/sensor /tmp/sensors /tmp/www
 [ -f /tmp/majestic.yaml ] || cp /opt/majestic-install/majestic.yaml /tmp/majestic.yaml
 cp /opt/majestic-install/sensor/* /tmp/sensor/ 2>/dev/null || true
 cp /opt/majestic-install/sensors/* /tmp/sensors/ 2>/dev/null || true
+cp -r /opt/majestic-install/www/. /tmp/www/ 2>/dev/null || true
 export LD_LIBRARY_PATH=/opt/majestic-install/libs:/lib:/usr/lib
 nohup /opt/majestic-install/majestic > /tmp/majestic.log 2>&1 &
 sleep 4

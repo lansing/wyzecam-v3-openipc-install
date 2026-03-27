@@ -72,7 +72,7 @@ Cached in `./cache/` — skip with `--no-download`.
 ### 2. Extract rootfs
 Extracts `rootfs.squashfs.t31` using `unsquashfs`.
 
-### 3. Patch majestic binary (4 patches, all same-length byte substitutions)
+### 3. Patch majestic binary (5 patches, all same-length byte substitutions)
 
 | Patch | What | Why |
 |-------|------|-----|
@@ -80,6 +80,7 @@ Extracts `rootfs.squashfs.t31` using `unsquashfs`.
 | `/etc/sensors/` → `/tmp/sensors/` | Sensor config dir | Same reason |
 | `/etc/sensor/` → `/tmp/sensor/` | Sensor config dir (fallback) | Same reason |
 | `%s_%s\0` → `%s\0\0\0\0` | Sensor name format string | Majestic constructs `gc2053_i2c` from `gc2053` + `_i2c`, but Thingino's `sensor_gc2053_t31.ko` registers the subdev as plain `gc2053`. `IMP_ISP_AddSensor("gc2053_i2c")` fails with "Failed to acquire subdev". Removing the `_%s` makes it pass `gc2053` instead. |
+| `/var/www\0` → `/tmp/www\0` | Web UI static asset path | `/var/www` on Thingino contains Thingino's own UI files. Redirecting to `/tmp/www` lets the deploy script populate it with OpenIPC's web assets, so the majestic settings UI works on port 8081. |
 
 Patches are applied by `patch_majestic.py` using pattern search — not hardcoded offsets —
 so they work across minor firmware updates (with a warning if the MD5 changes).
