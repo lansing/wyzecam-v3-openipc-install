@@ -236,6 +236,14 @@ video0:
   bitrate: 4096
   rcMode: vbr
   gopSize: 1
+video1:
+  enabled: true
+  codec: h264
+  size: 1280x720
+  fps: 15
+  bitrate: 1024
+  rcMode: vbr
+  gopSize: 1
 jpeg:
   enabled: true
   qfactor: 50
@@ -346,8 +354,10 @@ start() {
 stop() {
     if pidof majestic > /dev/null 2>&1; then
         kill \$(pidof majestic)
-        echo 'majestic stopped'
+        sleep 1
     fi
+    rm -f /dev/shm/sub_mem_lock
+    echo 'majestic stopped'
 }
 
 case \"\$1\" in
@@ -379,6 +389,8 @@ if pidof prudynt > /dev/null 2>&1; then
     kill \$(pidof prudynt)
     sleep 2
 fi
+# Remove majestic's instance lock so a fresh start isn't blocked by a stale one
+rm -f /dev/shm/sub_mem_lock
 echo 'stopped'
 "
 ok "Stopped"
