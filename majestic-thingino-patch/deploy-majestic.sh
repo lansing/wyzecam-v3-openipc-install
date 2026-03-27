@@ -232,16 +232,8 @@ video0:
   enabled: true
   codec: h264
   size: 1920x1080
-  fps: 25
-  bitrate: 4096
-  rcMode: vbr
-  gopSize: 1
-video1:
-  enabled: true
-  codec: h264
-  size: 1280x720
   fps: 15
-  bitrate: 1024
+  bitrate: 4096
   rcMode: vbr
   gopSize: 1
 jpeg:
