@@ -2,7 +2,7 @@
 """
 patch_majestic.py — Patch an OpenIPC majestic binary for use on a Thingino/Wyze Cam V3.
 
-Four problems are fixed:
+Three problems are fixed:
 
 1. Config path hardcoded to /etc/majestic.yaml → /tmp/majestic.yaml
    The Thingino overlay partition is full; we can't write /etc/majestic.yaml.
@@ -15,10 +15,6 @@ Four problems are fixed:
    subdev as plain "gc2053". IMP_ISP_AddSensor("gc2053_i2c") fails with "Failed to acquire
    subdev gc2053_i2c". We patch the format string %s_%s → %s (null-padded to same length)
    so the name stays "gc2053".
-
-4. Web UI path hardcoded to /var/www → /tmp/www
-   /var/www on Thingino contains Thingino's own web UI files. We redirect majestic to
-   serve from /tmp/www, which the deploy script populates with OpenIPC's web assets.
 
 All patches are same-length byte substitutions — no offsets are hardcoded.
 The script verifies each pattern appears exactly once before patching.
@@ -49,11 +45,6 @@ PATCHES = [
         b'%s_%s\x00',
         b'%s\x00\x00\x00\x00',
         'format string %s_%s → %s (removes _i2c suffix from sensor name)'
-    ),
-    (
-        b'/var/www\x00',
-        b'/tmp/www\x00',
-        '/var/www → /tmp/www (serve OpenIPC web UI, not Thingino\'s)'
     ),
 ]
 

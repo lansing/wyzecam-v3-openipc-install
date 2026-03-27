@@ -260,21 +260,6 @@ hls:
 YAML
 ok "majestic.yaml written"
 
-# ── step 6b: collect web UI assets ───────────────────────────────────────────
-#
-# majestic is patched to serve from /tmp/www instead of /var/www.
-# We bundle the OpenIPC web UI assets so the settings UI works.
-
-log "Collecting web UI assets..."
-WWWDIR="$WORK_DIR/www"
-cp -r "$ROOTFS/var/www" "$WWWDIR"
-ok "Web UI: $(du -sh "$WWWDIR" | cut -f1), $(find "$WWWDIR" -type f | wc -l | tr -d ' ') files"
-
-# haserl is the CGI template engine used by the web UI scripts (#!/usr/bin/haserl)
-HASERL_SRC="$ROOTFS/usr/bin/haserl"
-[[ -f "$HASERL_SRC" ]] || die "haserl not found in rootfs at $HASERL_SRC"
-log "Found haserl: $(du -sh "$HASERL_SRC" | cut -f1)"
-
 # ── step 7: build transfer tarball ────────────────────────────────────────────
 
 log "Building transfer bundle..."
@@ -285,8 +270,6 @@ cp "$LIBDIR"/*                  "$BUNDLE_DIR/majestic-libs/"
 cp "$SENSORDIR"/*               "$BUNDLE_DIR/sensor/"
 cp "$SENSORDIR"/*               "$BUNDLE_DIR/sensors/"
 cp "$WORK_DIR/majestic.yaml"    "$BUNDLE_DIR/majestic.yaml"
-cp -r "$WWWDIR"                 "$BUNDLE_DIR/www"
-cp "$HASERL_SRC"                "$BUNDLE_DIR/haserl"
 
 BUNDLE="$WORK_DIR/majestic-bundle.tar"
 tar -C "$BUNDLE_DIR" --no-xattrs -cf "$BUNDLE" .
@@ -307,9 +290,7 @@ camsh "
 set -e
 cd /tmp
 tar xf majestic-bundle.tar
-chmod +x /tmp/majestic /tmp/haserl
-cp /tmp/haserl /usr/bin/haserl
-mkdir -p /tmp/www
+chmod +x /tmp/majestic
 echo 'Bundle extracted'
 "
 
@@ -323,14 +304,7 @@ cp /tmp/majestic-libs/*        /opt/majestic-install/libs/
 cp /tmp/sensor/*               /opt/majestic-install/sensor/
 cp /tmp/sensors/*              /opt/majestic-install/sensors/ 2>/dev/null || true
 cp /tmp/majestic.yaml          /opt/majestic-install/majestic.yaml
-cp -r /tmp/www                 /opt/majestic-install/www
-cp /tmp/haserl                 /usr/bin/haserl
-chmod +x /usr/bin/haserl
-# Web UI (p/common.cgi) calls get_config() which returns /etc/majestic.yaml.
-# Symlink that to /tmp/majestic.yaml so saves go through to /opt (via the
-# /tmp/majestic.yaml -> /opt/majestic-install/majestic.yaml symlink).
-ln -sf /tmp/majestic.yaml /etc/majestic.yaml
-echo 'Copied to /opt/majestic-install, haserl to /usr/bin, /etc/majestic.yaml symlinked'
+echo 'Copied to /opt/majestic-install'
 df -h /opt
 "
     ok "Files installed to /opt/majestic-install"
@@ -350,13 +324,11 @@ LD_PATH=/opt/majestic-install/libs:/lib:/usr/lib
 [ -x \"\$MAJESTIC\" ] || exit 0
 
 setup_tmp() {
-    # majestic binary is patched to look for config/sensors/www in /tmp/
-    mkdir -p /tmp/sensor /tmp/sensors /tmp/www
-    # symlink config so web UI saves persist across reboots
+    # majestic binary is patched to look for config/sensors in /tmp/
+    mkdir -p /tmp/sensor /tmp/sensors
     ln -sf /opt/majestic-install/majestic.yaml /tmp/majestic.yaml
     cp /opt/majestic-install/sensor/* /tmp/sensor/ 2>/dev/null || true
     cp /opt/majestic-install/sensors/* /tmp/sensors/ 2>/dev/null || true
-    cp -r /opt/majestic-install/www/. /tmp/www/ 2>/dev/null || true
 }
 
 start() {
@@ -416,11 +388,10 @@ ok "Stopped"
 log "Starting majestic..."
 if [[ "$MODE" == "permanent" ]]; then
     camsh "
-mkdir -p /tmp/sensor /tmp/sensors /tmp/www
+mkdir -p /tmp/sensor /tmp/sensors
 ln -sf /opt/majestic-install/majestic.yaml /tmp/majestic.yaml
 cp /opt/majestic-install/sensor/* /tmp/sensor/ 2>/dev/null || true
 cp /opt/majestic-install/sensors/* /tmp/sensors/ 2>/dev/null || true
-cp -r /opt/majestic-install/www/. /tmp/www/ 2>/dev/null || true
 export LD_LIBRARY_PATH=/opt/majestic-install/libs:/lib:/usr/lib
 nohup /opt/majestic-install/majestic > /tmp/majestic.log 2>&1 &
 sleep 4
