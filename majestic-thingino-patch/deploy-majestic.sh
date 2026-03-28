@@ -233,7 +233,7 @@ video0:
   codec: h264
   size: 1920x1080
   fps: 15
-  bitrate: 4096
+  bitrate: 2000
   rcMode: vbr
   gopSize: 1
 jpeg:
