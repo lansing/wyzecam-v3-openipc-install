@@ -246,9 +246,14 @@ rtsp:
   enabled: true
   port: 554
 nightMode:
-  colorToGray: false
+  colorToGray: true
+  irCutPin1: 53
+  irCutPin2: 52
   irCutSingleInvert: false
-  lightMonitor: false
+  lightMonitor: true
+  lightSensorInvert: false
+  minThreshold: 30
+  maxThreshold: 1500
 motionDetect:
   enabled: false
 records:
@@ -260,16 +265,64 @@ hls:
 YAML
 ok "majestic.yaml written"
 
+# ── step 6b: generate IR LED daemon ──────────────────────────────────────────
+#
+# Majestic controls the IR cut filter (GPIO 52/53) but has no built-in IR LED
+# support. This daemon polls majestic's /night/status API and mirrors the state
+# to the Wyze V3's IR LEDs (ir850=GPIO47, ir940=GPIO49, both active-HIGH).
+
+log "Generating ir-led-daemon.sh..."
+cat > "$WORK_DIR/ir-led-daemon.sh" << 'SCRIPT'
+#!/bin/sh
+# ir-led-daemon.sh — Mirror majestic night mode to IR LEDs (GPIO 47, 49)
+# Wyze Cam V3: ir850=GPIO47, ir940=GPIO49, both active-HIGH (on=1, off=0)
+
+PID_FILE="/tmp/ir-led-daemon.pid"
+IR_PINS="47 49"
+
+echo $$ > "$PID_FILE"
+
+for pin in $IR_PINS; do
+    echo "$pin" > /sys/class/gpio/export 2>/dev/null || true
+    echo out > /sys/class/gpio/gpio${pin}/direction 2>/dev/null || true
+done
+
+set_leds() {
+    for pin in $IR_PINS; do
+        echo "$1" > /sys/class/gpio/gpio${pin}/value
+    done
+}
+
+# Start with LEDs off (we don't know current state yet)
+set_leds 0
+last_state=""
+
+while true; do
+    state=$(curl -s --max-time 2 http://localhost:8081/night/status 2>/dev/null | tr -d ' \n\r')
+    if [ "$state" != "$last_state" ]; then
+        case "$state" in
+            1) set_leds 1 ;;  # night mode → IR LEDs on
+            0) set_leds 0 ;;  # day mode  → IR LEDs off
+        esac
+        last_state="$state"
+    fi
+    sleep 3
+done
+SCRIPT
+chmod +x "$WORK_DIR/ir-led-daemon.sh"
+ok "ir-led-daemon.sh written"
+
 # ── step 7: build transfer tarball ────────────────────────────────────────────
 
 log "Building transfer bundle..."
 BUNDLE_DIR="$WORK_DIR/bundle"
 mkdir -p "$BUNDLE_DIR/majestic-libs" "$BUNDLE_DIR/sensor" "$BUNDLE_DIR/sensors"
-cp "$MAJESTIC_PATCHED"          "$BUNDLE_DIR/majestic"
-cp "$LIBDIR"/*                  "$BUNDLE_DIR/majestic-libs/"
-cp "$SENSORDIR"/*               "$BUNDLE_DIR/sensor/"
-cp "$SENSORDIR"/*               "$BUNDLE_DIR/sensors/"
-cp "$WORK_DIR/majestic.yaml"    "$BUNDLE_DIR/majestic.yaml"
+cp "$MAJESTIC_PATCHED"              "$BUNDLE_DIR/majestic"
+cp "$LIBDIR"/*                      "$BUNDLE_DIR/majestic-libs/"
+cp "$SENSORDIR"/*                   "$BUNDLE_DIR/sensor/"
+cp "$SENSORDIR"/*                   "$BUNDLE_DIR/sensors/"
+cp "$WORK_DIR/majestic.yaml"        "$BUNDLE_DIR/majestic.yaml"
+cp "$WORK_DIR/ir-led-daemon.sh"     "$BUNDLE_DIR/ir-led-daemon.sh"
 
 BUNDLE="$WORK_DIR/majestic-bundle.tar"
 tar -C "$BUNDLE_DIR" --no-xattrs -cf "$BUNDLE" .
@@ -290,7 +343,7 @@ camsh "
 set -e
 cd /tmp
 tar xf majestic-bundle.tar
-chmod +x /tmp/majestic
+chmod +x /tmp/majestic /tmp/ir-led-daemon.sh
 echo 'Bundle extracted'
 "
 
@@ -304,6 +357,7 @@ cp /tmp/majestic-libs/*        /opt/majestic-install/libs/
 cp /tmp/sensor/*               /opt/majestic-install/sensor/
 cp /tmp/sensors/*              /opt/majestic-install/sensors/ 2>/dev/null || true
 cp /tmp/majestic.yaml          /opt/majestic-install/majestic.yaml
+cp /tmp/ir-led-daemon.sh       /opt/majestic-install/ir-led-daemon.sh
 echo 'Copied to /opt/majestic-install'
 df -h /opt
 "
@@ -340,6 +394,7 @@ start() {
     setup_tmp
     export LD_LIBRARY_PATH=\"\$LD_PATH\"
     nohup \"\$MAJESTIC\" > \"\$MAJESTIC_LOG\" 2>&1 &
+    nohup /opt/majestic-install/ir-led-daemon.sh > /tmp/ir-led-daemon.log 2>&1 &
     echo \"majestic started (pid \$!)\"
 }
 
@@ -348,6 +403,7 @@ stop() {
         kill \$(pidof majestic)
         sleep 1
     fi
+    [ -f /tmp/ir-led-daemon.pid ] && kill $(cat /tmp/ir-led-daemon.pid) 2>/dev/null || true; rm -f /tmp/ir-led-daemon.pid
     rm -f /dev/shm/sub_mem_lock
     echo 'majestic stopped'
 }
@@ -377,6 +433,7 @@ ok "Camera setup complete"
 log "Stopping prudynt and any running majestic..."
 camsh "
 pidof majestic > /dev/null 2>&1 && kill \$(pidof majestic) && sleep 1 || true
+[ -f /tmp/ir-led-daemon.pid ] && kill \$(cat /tmp/ir-led-daemon.pid) 2>/dev/null || true; rm -f /tmp/ir-led-daemon.pid
 if pidof prudynt > /dev/null 2>&1; then
     kill \$(pidof prudynt)
     sleep 2
@@ -398,6 +455,7 @@ cp /opt/majestic-install/sensor/* /tmp/sensor/ 2>/dev/null || true
 cp /opt/majestic-install/sensors/* /tmp/sensors/ 2>/dev/null || true
 export LD_LIBRARY_PATH=/opt/majestic-install/libs:/lib:/usr/lib
 nohup /opt/majestic-install/majestic > /tmp/majestic.log 2>&1 &
+nohup /opt/majestic-install/ir-led-daemon.sh > /tmp/ir-led-daemon.log 2>&1 &
 sleep 4
 if pidof majestic > /dev/null 2>&1; then
     echo 'majestic is running'
@@ -411,6 +469,7 @@ else
     camsh "
 export LD_LIBRARY_PATH=/tmp/majestic-libs:/lib:/usr/lib
 nohup /tmp/majestic > /tmp/majestic.log 2>&1 &
+nohup /tmp/ir-led-daemon.sh > /tmp/ir-led-daemon.log 2>&1 &
 sleep 4
 if pidof majestic > /dev/null 2>&1; then
     echo 'majestic is running'
