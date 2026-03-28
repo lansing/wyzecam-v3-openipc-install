@@ -366,12 +366,25 @@ The JPEG should show a real scene in color (not pink).
 
 ---
 
-## Known limitations
+## USB Ethernet (optional)
 
-- **USB Ethernet (RTL8152):** The Wyze V3 has a USB port. A Realtek RTL8152 USB 10/100
-  adapter is recognized by `lsusb` but fails to initialize — the T31X DWC2 USB controller
-  rejects the USB 3.0 BOS descriptor with error -88 (ENOTSUP), and no `r8152` driver is
-  present in the OpenIPC kernel. WiFi is sufficient for most use cases.
+The Wyze V3 USB port supports a Realtek RTL8152 USB 10/100 adapter via the `cdc_ether`
+driver (the RTL8152 presents a CDC Ethernet interface). OpenIPC ships `cdc_ether` and
+`usbnet` as loadable modules — they just aren't loaded by default.
+
+Add them to `/etc/modules`:
+
+```
+usbnet
+cdc_ether
+```
+
+On next boot, `S35modules` loads them before `S40network` runs, `eth0` appears, and
+`/etc/network/interfaces.d/eth0` (already present in OpenIPC) brings it up via DHCP.
+
+---
+
+## Known limitations
 
 - **UART BootROM injection:** Unlike Goke-based cameras, the T31X has **no UART bootROM
   injection protocol**. If you brick the camera, the only recovery paths are SD card boot
