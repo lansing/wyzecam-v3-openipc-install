@@ -372,15 +372,107 @@ The Wyze V3 USB port supports a Realtek RTL8152 USB 10/100 adapter via the `cdc_
 driver (the RTL8152 presents a CDC Ethernet interface). OpenIPC ships `cdc_ether` and
 `usbnet` as loadable modules — they just aren't loaded by default.
 
-Add them to `/etc/modules`:
+**Step 1** — Add them to `/etc/modules`:
 
 ```
 usbnet
 cdc_ether
 ```
 
-On next boot, `S35modules` loads them before `S40network` runs, `eth0` appears, and
-`/etc/network/interfaces.d/eth0` (already present in OpenIPC) brings it up via DHCP.
+**Step 2** — Fix the stock `S40network` script. OpenIPC's default `set_wireless()` function
+contains this line which hardcodes a static `192.168.2.10` address on eth0 instead of using
+DHCP:
+
+```sh
+[ -e /sys/class/net/eth0 ] && ifconfig eth0 "${net:-192.168.2.10}" hw ether "${eth:-00:00:23:34:45:66}" up
+```
+
+Replace `/etc/init.d/S40network` with a version that calls `ifup eth0` instead:
+
+```sh
+#!/bin/sh
+dev=$(fw_printenv -n wlandev)
+mac=$(fw_printenv -n wlanmac)
+
+set_wireless() {
+    path=/etc/wireless
+    if $path/usb "$dev" || $path/sdio "$dev"; then
+        [ -n "$mac" ] && ip link set dev wlan0 address "$mac"
+        ifup wlan0
+    elif $path/modem "$dev"; then
+        ifup usb0
+        ifup eth1
+    fi
+    [ -e /sys/class/net/eth0 ] && ifup eth0
+}
+
+start() {
+    echo "Starting network..."
+    ifup lo
+    if [ -n "$dev" ]; then
+        set_wireless
+    else
+        ifup eth0
+    fi
+}
+
+stop() {
+    echo "Stopping network..."
+    ifdown lo
+    ifdown -f wlan0
+    ifdown -f usb0
+    ifdown -f eth1
+    ifdown -f eth0
+}
+
+case "$1" in
+    start|stop) $1 ;;
+    restart|reload) stop; start ;;
+    *) echo "Usage: $0 {start|stop|restart|reload}"; exit 1 ;;
+esac
+```
+
+Also simplify `/etc/network/interfaces.d/eth0` — the stock version overrides the hardware
+MAC with a U-Boot env var, which is unnecessary for a USB adapter:
+
+```
+iface eth0 inet dhcp
+```
+
+After a reboot, `eth0` will come up via DHCP with its real hardware MAC address.
+
+---
+
+## Hostname
+
+The hostname is set from `/etc/hostname` at boot (via `/etc/inittab`). The stock value is
+`openipc-t31`. To change it:
+
+```bash
+echo 'your-camera-name' > /etc/hostname
+hostname your-camera-name
+```
+
+You can also set it in U-Boot env for reference (used by some DHCP clients):
+
+```bash
+fw_setenv hostname your-camera-name
+```
+
+The change persists via the JFFS2 overlay.
+
+---
+
+## SSH key authentication
+
+Install your public key to avoid password prompts:
+
+```bash
+mkdir -p /root/.ssh
+echo 'ssh-ed25519 AAAA... your@email' >> /root/.ssh/authorized_keys
+chmod 700 /root/.ssh
+chmod 600 /root/.ssh/authorized_keys
+```
 
 ---
 
