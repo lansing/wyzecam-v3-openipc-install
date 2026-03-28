@@ -230,7 +230,7 @@ image:
   luminance: 50
 video0:
   enabled: true
-  codec: h265
+  codec: h264
   size: 1920x1080
   fps: 15
   bitrate: 2000
@@ -250,10 +250,7 @@ nightMode:
   irCutPin1: 53
   irCutPin2: 52
   irCutSingleInvert: false
-  lightMonitor: true
-  lightSensorInvert: false
-  minThreshold: 30
-  maxThreshold: 1500
+  lightMonitor: false
 motionDetect:
   enabled: false
 records:
@@ -274,11 +271,21 @@ ok "majestic.yaml written"
 log "Generating ir-led-daemon.sh..."
 cat > "$WORK_DIR/ir-led-daemon.sh" << 'SCRIPT'
 #!/bin/sh
-# ir-led-daemon.sh — Mirror majestic night mode to IR LEDs (GPIO 47, 49)
-# Wyze Cam V3: ir850=GPIO47, ir940=GPIO49, both active-HIGH (on=1, off=0)
+# ir-led-daemon.sh — Light monitor + IR LED control for Wyze Cam V3 on Thingino
+#
+# Majestic's built-in lightMonitor doesn't work with Thingino's ISP driver
+# (IMP light metering returns 0). This daemon reads isp_tgain from the metrics
+# endpoint instead, applies hysteresis, and calls /night/on or /night/off.
+# It also directly drives the IR LEDs (GPIO 47=ir850, GPIO 49=ir940).
+#
+# Thresholds (isp_tgain: low=bright, high=dark):
+#   TGAIN_NIGHT: go to night mode when tgain exceeds this
+#   TGAIN_DAY:   return to day mode when tgain falls below this
 
-PID_FILE="/tmp/ir-led-daemon.pid"
+TGAIN_NIGHT=2000   # afternoon bright day: ~259; night: ~44000
+TGAIN_DAY=500
 IR_PINS="47 49"
+PID_FILE="/tmp/ir-led-daemon.pid"
 
 echo $$ > "$PID_FILE"
 
@@ -293,20 +300,40 @@ set_leds() {
     done
 }
 
-# Start with LEDs off (we don't know current state yet)
+go_night() {
+    curl -s --max-time 2 http://localhost:8081/night/on > /dev/null
+    set_leds 1
+    echo "$(date): night mode (tgain=$1)"
+}
+
+go_day() {
+    curl -s --max-time 2 http://localhost:8081/night/off > /dev/null
+    set_leds 0
+    echo "$(date): day mode (tgain=$1)"
+}
+
+# Start with LEDs off; let first tgain reading determine mode
 set_leds 0
-last_state=""
+mode=""   # unknown
 
 while true; do
-    state=$(curl -s --max-time 2 http://localhost:8081/night/status 2>/dev/null | tr -d ' \n\r')
-    if [ "$state" != "$last_state" ]; then
-        case "$state" in
-            1) set_leds 1 ;;  # night mode → IR LEDs on
-            0) set_leds 0 ;;  # day mode  → IR LEDs off
-        esac
-        last_state="$state"
+    tgain=$(curl -s --max-time 2 http://localhost:8081/metrics 2>/dev/null \
+        | awk '/^isp_tgain /{print int($2)}')
+
+    if [ -z "$tgain" ]; then
+        sleep 5
+        continue
     fi
-    sleep 3
+
+    if [ "$mode" != "night" ] && [ "$tgain" -gt "$TGAIN_NIGHT" ]; then
+        go_night "$tgain"
+        mode="night"
+    elif [ "$mode" != "day" ] && [ "$tgain" -lt "$TGAIN_DAY" ]; then
+        go_day "$tgain"
+        mode="day"
+    fi
+
+    sleep 5
 done
 SCRIPT
 chmod +x "$WORK_DIR/ir-led-daemon.sh"
@@ -432,13 +459,13 @@ ok "Camera setup complete"
 
 log "Stopping prudynt and any running majestic..."
 camsh "
-pidof majestic > /dev/null 2>&1 && kill \$(pidof majestic) && sleep 1 || true
+pidof majestic > /dev/null 2>&1 && kill \$(pidof majestic) || true
 [ -f /tmp/ir-led-daemon.pid ] && kill \$(cat /tmp/ir-led-daemon.pid) 2>/dev/null || true; rm -f /tmp/ir-led-daemon.pid
 if pidof prudynt > /dev/null 2>&1; then
     kill \$(pidof prudynt)
-    sleep 2
 fi
-# Remove majestic's instance lock so a fresh start isn't blocked by a stale one
+sleep 3
+# Remove majestic's instance lock — do this after sleep so majestic has fully exited
 rm -f /dev/shm/sub_mem_lock
 echo 'stopped'
 "
