@@ -230,7 +230,7 @@ image:
   luminance: 50
 video0:
   enabled: true
-  codec: h264
+  codec: h265
   size: 1920x1080
   fps: 15
   bitrate: 2000
