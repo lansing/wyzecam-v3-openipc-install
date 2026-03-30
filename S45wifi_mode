@@ -1,0 +1,207 @@
+#!/bin/sh
+#
+# /etc/init.d/S45wifi_mode
+#
+# Runs after S40network. Reads /etc/wifi_mode.conf and either:
+#   MODE=client  — does nothing (S40network already set up wlan0 as client)
+#   MODE=ap      — stops wpa_supplicant, starts hostapd, creates bridge br0
+#
+# Usage:
+#   S45wifi_mode start    called at boot by init
+#   S45wifi_mode stop     tear down AP/bridge, restore wlan0 to managed
+#   S45wifi_mode restart  stop then start
+#   S45wifi_mode status   show current operating state
+#   S45wifi_mode switch   re-read config and apply (safe to run over SSH via eth0)
+#
+
+CONF=/etc/wifi_mode.conf
+HOSTAPD_CONF=/tmp/hostapd.conf
+HOSTAPD_BIN=/usr/bin/hostapd
+WLAN=wlan0
+BRIDGE=br0
+
+# Defaults (overridden by config file)
+MODE=client
+AP_SSID=MyAP
+AP_CHANNEL=6
+AP_HW_MODE=g
+AP_PASSPHRASE=
+AP_BRIDGE_IFACE=eth0
+
+load_config() {
+    if [ -f "$CONF" ]; then
+        # shellcheck disable=SC1090
+        . "$CONF"
+    else
+        echo "WARNING: $CONF not found, defaulting to MODE=client"
+    fi
+}
+
+write_hostapd_conf() {
+    cat > "$HOSTAPD_CONF" << EOF
+interface=$WLAN
+bridge=$BRIDGE
+driver=nl80211
+ssid=$AP_SSID
+channel=$AP_CHANNEL
+hw_mode=$AP_HW_MODE
+EOF
+    if [ -n "$AP_PASSPHRASE" ]; then
+        cat >> "$HOSTAPD_CONF" << EOF
+wpa=2
+wpa_passphrase=$AP_PASSPHRASE
+wpa_key_mgmt=WPA-PSK
+rsn_pairwise=CCMP
+EOF
+    fi
+}
+
+wait_for_iface() {
+    local iface="$1" timeout="${2:-10}" i=0
+    while [ $i -lt $timeout ]; do
+        [ -e "/sys/class/net/$iface" ] && return 0
+        sleep 1
+        i=$((i+1))
+    done
+    echo "WARNING: $iface did not appear within ${timeout}s"
+    return 1
+}
+
+start_ap() {
+    echo "wifi_mode: starting AP (SSID=$AP_SSID ch=$AP_CHANNEL bridge=$AP_BRIDGE_IFACE)"
+
+    # Stop client mode
+    killall wpa_supplicant 2>/dev/null
+    ip link set "$WLAN" down 2>/dev/null
+    iwconfig "$WLAN" mode Managed 2>/dev/null
+
+    # Write config and start hostapd (adds wlan0 to bridge internally)
+    write_hostapd_conf
+    ip link set "$WLAN" up
+    "$HOSTAPD_BIN" "$HOSTAPD_CONF" &
+
+    # Brief settle — hostapd needs to initialize before we create the bridge
+    sleep 2
+
+    # Wait for the wired uplink to be present
+    wait_for_iface "$AP_BRIDGE_IFACE" 10 || true
+
+    # Build bridge
+    # Order matters for a live SSH-over-eth0 session:
+    #   1. Create bridge and add eth0 first
+    #   2. Bring bridge up and get DHCP  <-- IP transitions here, very briefly
+    #   3. Add wlan0 (hostapd already knows about the bridge via config)
+    brctl addbr "$BRIDGE" 2>/dev/null || true
+    brctl stp "$BRIDGE" off
+    brctl addif "$BRIDGE" "$AP_BRIDGE_IFACE"
+    ip link set "$BRIDGE" up
+    udhcpc -i "$BRIDGE" -t 15 -q 2>/dev/null
+
+    # Ensure wlan0 is in the bridge (hostapd may have done this already)
+    brctl addif "$BRIDGE" "$WLAN" 2>/dev/null || true
+
+    echo "wifi_mode: AP started"
+    iwconfig "$WLAN" 2>/dev/null | grep -E 'ESSID|Mode|Freq' | sed 's/^/  /'
+}
+
+stop_ap() {
+    echo "wifi_mode: stopping AP"
+    killall hostapd 2>/dev/null
+
+    # Tear down bridge — releases eth0 back to standalone
+    ip link set "$BRIDGE" down 2>/dev/null
+    brctl delif "$BRIDGE" "$WLAN"    2>/dev/null
+    brctl delif "$BRIDGE" "$AP_BRIDGE_IFACE" 2>/dev/null
+    brctl delbr "$BRIDGE" 2>/dev/null
+
+    ip link set "$WLAN" down
+    iwconfig "$WLAN" mode Managed 2>/dev/null
+    ip link set "$WLAN" up
+
+    # Restore eth0 as a standalone interface with DHCP
+    udhcpc -i "$AP_BRIDGE_IFACE" -t 10 -q 2>/dev/null
+}
+
+restore_client() {
+    echo "wifi_mode: restoring WiFi client mode"
+    killall wpa_supplicant 2>/dev/null
+    ip link set "$WLAN" down
+    iwconfig "$WLAN" mode Managed 2>/dev/null
+
+    # Re-run the wireless init script to reconnect wpa_supplicant
+    wlandev=$(fw_printenv -n wlandev 2>/dev/null)
+    if [ -n "$wlandev" ]; then
+        /etc/wireless/sdio "$wlandev" 2>/dev/null || true
+    fi
+    ifup "$WLAN" 2>/dev/null || true
+}
+
+do_status() {
+    load_config
+    echo "Config: MODE=$MODE"
+    if pgrep hostapd > /dev/null 2>&1; then
+        echo "hostapd: running"
+        iwconfig "$WLAN" 2>/dev/null | grep -E 'ESSID|Mode|Freq|Access' | sed 's/^/  /'
+    else
+        echo "hostapd: not running"
+        iwconfig "$WLAN" 2>/dev/null | grep -E 'ESSID|Mode|Access' | sed 's/^/  /'
+    fi
+    if brctl show "$BRIDGE" 2>/dev/null | grep -q "$BRIDGE"; then
+        echo "bridge $BRIDGE:"
+        brctl show "$BRIDGE" 2>/dev/null | sed 's/^/  /'
+        ip addr show "$BRIDGE" 2>/dev/null | grep 'inet ' | sed 's/^/  /'
+    else
+        echo "bridge: not present"
+    fi
+}
+
+case "$1" in
+    start)
+        load_config
+        case "$MODE" in
+            ap)     start_ap ;;
+            client) echo "wifi_mode: MODE=client, S40network handles wlan0" ;;
+            *)      echo "wifi_mode: unknown MODE=$MODE in $CONF" ;;
+        esac
+        ;;
+    stop)
+        load_config
+        case "$MODE" in
+            ap)     stop_ap ; restore_client ;;
+            client) echo "wifi_mode: nothing to stop (client mode)" ;;
+        esac
+        ;;
+    restart)
+        "$0" stop
+        sleep 1
+        "$0" start
+        ;;
+    switch)
+        # Re-read config and switch to whatever MODE is now set.
+        # Safe to run over an active SSH session via eth0:
+        #   - If switching to AP: eth0 IP moves to br0, TCP session survives the
+        #     brief transition because udhcpc responds in <1s on a local network.
+        #   - If switching to client: eth0 gets its own IP back immediately.
+        # Do NOT run this over a wlan0 SSH session — that connection will die.
+        load_config
+        echo "wifi_mode: switching to MODE=$MODE"
+        # Stop whatever is currently running
+        killall hostapd 2>/dev/null
+        ip link set "$BRIDGE" down 2>/dev/null
+        brctl delif "$BRIDGE" "$WLAN" 2>/dev/null
+        brctl delif "$BRIDGE" "$AP_BRIDGE_IFACE" 2>/dev/null
+        brctl delbr "$BRIDGE" 2>/dev/null
+        sleep 1
+        case "$MODE" in
+            ap)     start_ap ;;
+            client) restore_client ;;
+        esac
+        ;;
+    status)
+        do_status
+        ;;
+    *)
+        echo "Usage: $0 {start|stop|restart|switch|status}"
+        exit 1
+        ;;
+esac
