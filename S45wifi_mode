@@ -6,6 +6,10 @@
 #   MODE=client  — does nothing (S40network already set up wlan0 as client)
 #   MODE=ap      — stops wpa_supplicant, starts hostapd, creates bridge br0
 #
+# If MODE=ap and AP_BRIDGE_IFACE (eth0) is absent at startup:
+#   AP_FALLBACK_TO_CLIENT=yes  (default) — fall back to WiFi client mode
+#   AP_FALLBACK_TO_CLIENT=no             — start an island AP (no uplink/DHCP)
+#
 # Usage:
 #   S45wifi_mode start    called at boot by init
 #   S45wifi_mode stop     tear down AP/bridge, restore wlan0 to managed
@@ -27,6 +31,7 @@ AP_CHANNEL=6
 AP_HW_MODE=g
 AP_PASSPHRASE=
 AP_BRIDGE_IFACE=eth0
+AP_FALLBACK_TO_CLIENT=yes
 
 load_config() {
     if [ -f "$CONF" ]; then
@@ -37,15 +42,19 @@ load_config() {
     fi
 }
 
+# write_hostapd_conf [bridge_name]
+#   If bridge_name is given, adds "bridge=<name>" to the config so hostapd
+#   adds wlan0 to the bridge automatically.  Omit for island AP.
 write_hostapd_conf() {
+    local br="$1"
     cat > "$HOSTAPD_CONF" << EOF
 interface=$WLAN
-bridge=$BRIDGE
 driver=nl80211
 ssid=$AP_SSID
 channel=$AP_CHANNEL
 hw_mode=$AP_HW_MODE
 EOF
+    [ -n "$br" ] && echo "bridge=$br" >> "$HOSTAPD_CONF"
     if [ -n "$AP_PASSPHRASE" ]; then
         cat >> "$HOSTAPD_CONF" << EOF
 wpa=2
@@ -56,6 +65,8 @@ EOF
     fi
 }
 
+# wait_for_iface <iface> [timeout_seconds]
+#   Returns 0 if the interface appears within timeout, 1 otherwise.
 wait_for_iface() {
     local iface="$1" timeout="${2:-10}" i=0
     while [ $i -lt $timeout ]; do
@@ -63,44 +74,63 @@ wait_for_iface() {
         sleep 1
         i=$((i+1))
     done
-    echo "WARNING: $iface did not appear within ${timeout}s"
+    echo "wifi_mode: $iface did not appear within ${timeout}s"
     return 1
 }
 
 start_ap() {
-    echo "wifi_mode: starting AP (SSID=$AP_SSID ch=$AP_CHANNEL bridge=$AP_BRIDGE_IFACE)"
+    echo "wifi_mode: starting AP (SSID=$AP_SSID ch=$AP_CHANNEL)"
 
     # Stop client mode
     killall wpa_supplicant 2>/dev/null
     ip link set "$WLAN" down 2>/dev/null
     iwconfig "$WLAN" mode Managed 2>/dev/null
 
-    # Write config and start hostapd (adds wlan0 to bridge internally)
-    write_hostapd_conf
+    # Check if the bridge uplink (eth0) is available.
+    # Use a short timeout to avoid blocking the boot sequence.
+    if ! wait_for_iface "$AP_BRIDGE_IFACE" 3; then
+        if [ "$AP_FALLBACK_TO_CLIENT" = "yes" ]; then
+            echo "wifi_mode: $AP_BRIDGE_IFACE not found, falling back to WiFi client mode"
+            restore_client
+            return 0
+        else
+            echo "wifi_mode: $AP_BRIDGE_IFACE not found, starting island AP (no uplink)"
+            # Island AP: hostapd without a bridge.
+            # WiFi clients associate but get no DHCP / no upstream routing.
+            write_hostapd_conf
+            ip link set "$WLAN" up
+            "$HOSTAPD_BIN" "$HOSTAPD_CONF" &
+            echo "wifi_mode: island AP started (clients isolated, no DHCP)"
+            return 0
+        fi
+    fi
+
+    # eth0 is available — set up fully bridged AP
+    echo "wifi_mode: $AP_BRIDGE_IFACE found, starting bridged AP"
+
+    # Write config telling hostapd to add wlan0 to the bridge itself
+    write_hostapd_conf "$BRIDGE"
     ip link set "$WLAN" up
     "$HOSTAPD_BIN" "$HOSTAPD_CONF" &
 
-    # Brief settle — hostapd needs to initialize before we create the bridge
+    # Brief settle — hostapd needs to initialize before we build the bridge
     sleep 2
 
-    # Wait for the wired uplink to be present
-    wait_for_iface "$AP_BRIDGE_IFACE" 10 || true
-
-    # Build bridge
+    # Build bridge.
     # Order matters for a live SSH-over-eth0 session:
     #   1. Create bridge and add eth0 first
     #   2. Bring bridge up and get DHCP  <-- IP transitions here, very briefly
-    #   3. Add wlan0 (hostapd already knows about the bridge via config)
+    #   3. wlan0 is added by hostapd via the bridge= directive above
     brctl addbr "$BRIDGE" 2>/dev/null || true
     brctl stp "$BRIDGE" off
     brctl addif "$BRIDGE" "$AP_BRIDGE_IFACE"
     ip link set "$BRIDGE" up
     udhcpc -i "$BRIDGE" -t 15 -q 2>/dev/null
 
-    # Ensure wlan0 is in the bridge (hostapd may have done this already)
+    # Belt-and-suspenders: ensure wlan0 is in the bridge
     brctl addif "$BRIDGE" "$WLAN" 2>/dev/null || true
 
-    echo "wifi_mode: AP started"
+    echo "wifi_mode: bridged AP started"
     iwconfig "$WLAN" 2>/dev/null | grep -E 'ESSID|Mode|Freq' | sed 's/^/  /'
 }
 
@@ -110,9 +140,9 @@ stop_ap() {
 
     # Tear down bridge — releases eth0 back to standalone
     ip link set "$BRIDGE" down 2>/dev/null
-    brctl delif "$BRIDGE" "$WLAN"    2>/dev/null
+    brctl delif "$BRIDGE" "$WLAN"            2>/dev/null
     brctl delif "$BRIDGE" "$AP_BRIDGE_IFACE" 2>/dev/null
-    brctl delbr "$BRIDGE" 2>/dev/null
+    brctl delbr "$BRIDGE"                    2>/dev/null
 
     ip link set "$WLAN" down
     iwconfig "$WLAN" mode Managed 2>/dev/null
@@ -138,7 +168,7 @@ restore_client() {
 
 do_status() {
     load_config
-    echo "Config: MODE=$MODE"
+    echo "Config: MODE=$MODE  AP_FALLBACK_TO_CLIENT=$AP_FALLBACK_TO_CLIENT"
     if pgrep hostapd > /dev/null 2>&1; then
         echo "hostapd: running"
         iwconfig "$WLAN" 2>/dev/null | grep -E 'ESSID|Mode|Freq|Access' | sed 's/^/  /'
@@ -188,9 +218,9 @@ case "$1" in
         # Stop whatever is currently running
         killall hostapd 2>/dev/null
         ip link set "$BRIDGE" down 2>/dev/null
-        brctl delif "$BRIDGE" "$WLAN" 2>/dev/null
+        brctl delif "$BRIDGE" "$WLAN"            2>/dev/null
         brctl delif "$BRIDGE" "$AP_BRIDGE_IFACE" 2>/dev/null
-        brctl delbr "$BRIDGE" 2>/dev/null
+        brctl delbr "$BRIDGE"                    2>/dev/null
         sleep 1
         case "$MODE" in
             ap)     start_ap ;;
