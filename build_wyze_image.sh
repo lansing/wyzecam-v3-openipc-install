@@ -214,7 +214,7 @@ set_wireless() {
     if $path/usb "$dev" || $path/sdio "$dev"; then
         [ -n "$mac" ] && ip link set dev wlan0 address "$mac"; ifup wlan0
     elif $path/modem "$dev"; then ifup usb0; ifup eth1; fi
-    [ -e /sys/class/net/eth0 ] && ifup eth0
+    [ -e /sys/class/net/eth0 ] && grep -q 1 /sys/class/net/eth0/carrier && ifup eth0
 }
 start() { echo "Starting network..."; ifup lo; if [ -n "$dev" ]; then set_wireless; else ifup eth0; fi; }
 stop()  { echo "Stopping network..."; ifdown lo; ifdown -f wlan0; ifdown -f usb0; ifdown -f eth1; ifdown -f eth0; }
@@ -457,6 +457,7 @@ env_pairs = {
     'rmem':     '64M@0x4000000',
     'extras':   'nogmac',
     'wlandev':  'rtl8189ftv-t31-wyze-v3',
+    'soc':      't31',
 }
 if wlanssid:
     env_pairs['wlanssid'] = wlanssid
