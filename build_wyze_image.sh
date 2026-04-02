@@ -31,22 +31,27 @@ fi
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 
 # ── Config ────────────────────────────────────────────────────────────────────
-BUNDLE_CACHE="$SCRIPT_DIR/majestic-thingino-patch/cache/openipc.t31-nor-ultimate.tgz"
+BUNDLE_URL="https://github.com/OpenIPC/firmware/releases/latest/download/openipc.t31-nor-ultimate.tgz"
+BUNDLE_FILE="$SCRIPT_DIR/openipc.t31-nor-ultimate.tgz"
 UBOOT_BIN="$SCRIPT_DIR/recovery/u-boot-t31x-nor.bin"
 HOSTAPD_BIN="$SCRIPT_DIR/hostapd.bin"
 WORK="$SCRIPT_DIR/build"
 
 mkdir -p "$WORK"
 
-# ── Extract bundle ────────────────────────────────────────────────────────────
-echo "=== Extracting OpenIPC T31 NOR ultimate bundle ==="
-if [ ! -f "$BUNDLE_CACHE" ]; then
-    echo "ERROR: Bundle not found at $BUNDLE_CACHE"
-    echo "Download from: https://github.com/OpenIPC/firmware/releases/latest/download/openipc.t31-nor-ultimate.tgz"
-    exit 1
+# ── Download bundle if needed ─────────────────────────────────────────────────
+if [ ! -f "$BUNDLE_FILE" ]; then
+    echo "=== Downloading OpenIPC T31 NOR ultimate bundle ==="
+    curl -L -o "$BUNDLE_FILE" "$BUNDLE_URL"
+    if [ $? -ne 0 ] || [ ! -f "$BUNDLE_FILE" ]; then
+        echo "ERROR: Failed to download bundle"
+        exit 1
+    fi
 fi
 
-tar xzf "$BUNDLE_CACHE" -C "$WORK"
+# ── Extract bundle ────────────────────────────────────────────────────────────
+echo "=== Extracting OpenIPC T31 NOR ultimate bundle ==="
+tar xzf "$BUNDLE_FILE" -C "$WORK"
 KERNEL_FILE="$WORK/uImage.t31"
 ROOTFS_FILE="$WORK/rootfs.squashfs.t31"
 

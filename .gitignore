@@ -1,9 +1,6 @@
 CLAUDE.md
-*JOURNAL.md
 *.swp
-majestic-thingino-patch/cache/
-recovery/
+cruft/
 build/
 wyze-v3-openipc*.bin
-HA_API_TOKEN
-WIFI_CREDS
+openipc.t31-nor-ultimate.tgz
